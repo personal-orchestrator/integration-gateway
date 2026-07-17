@@ -1,12 +1,43 @@
 import json
 import logging
 import dateparser
+from dataclasses import dataclass, field
 from typing import Optional, Dict, Any
 from datetime import datetime, timezone
 from nats.aio.msg import Msg
 from app.services.base import TodoService
 
 logger = logging.getLogger("integration-gateway")
+
+@dataclass
+class TodoData:
+    description: Optional[str] = None
+    reminder: Optional[str] = None
+    priority: str = "None"
+
+@dataclass
+class TodoMetadata:
+    filename: str = "unknown"
+
+@dataclass
+class TodoPayload:
+    todo: TodoData = field(default_factory=TodoData)
+    metadata: TodoMetadata = field(default_factory=TodoMetadata)
+
+    @classmethod
+    def from_dict(cls, data: dict) -> "TodoPayload":
+        todo_dict = data.get("todo", {})
+        metadata_dict = data.get("metadata", {})
+        return cls(
+            todo=TodoData(
+                description=todo_dict.get("description"),
+                reminder=todo_dict.get("reminder"),
+                priority=todo_dict.get("priority", "None")
+            ),
+            metadata=TodoMetadata(
+                filename=metadata_dict.get("filename", "unknown")
+            )
+        )
 
 class IntegrationWorker:
     def __init__(self, todo_service: TodoService):
@@ -20,19 +51,17 @@ class IntegrationWorker:
 
         try:
             payload = self._parse_payload(data)
-            todo_data = payload.get("todo", {})
-            metadata = payload.get("metadata", {})
             
-            description = todo_data.get("description")
+            description = payload.todo.description
             if not description:
                 logger.warning("Received ToDo without description, skipping.")
                 return
 
             self._process_task(
                 description=description,
-                reminder=todo_data.get("reminder"),
-                priority=todo_data.get("priority", "None"),
-                filename=metadata.get("filename", "unknown")
+                reminder=payload.todo.reminder,
+                priority=payload.todo.priority,
+                filename=payload.metadata.filename
             )
 
         except json.JSONDecodeError as e:
@@ -40,9 +69,9 @@ class IntegrationWorker:
         except Exception as e:
             logger.error(f"Error processing message: {e}", exc_info=True)
 
-    def _parse_payload(self, data: str) -> Dict[str, Any]:
-        """Parses the raw message data into a dictionary."""
-        return json.loads(data)
+    def _parse_payload(self, data: str) -> TodoPayload:
+        """Parses the raw message data into a dataclass."""
+        return TodoPayload.from_dict(json.loads(data))
 
     def _process_task(self, description: str, reminder: Optional[str], priority: str, filename: str) -> None:
         """Handles the core logic of checking for duplicates and creating the task."""
